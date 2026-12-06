@@ -467,11 +467,7 @@
             if (urlCode && urlCode.trim().length >= 2) {
                 return urlCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
             }
-            const savedCode = localStorage.getItem('taskflow.activeSyncCode');
-            if (savedCode && savedCode.trim().length >= 2) {
-                return savedCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-            }
-            return generateSyncCode();
+            return 'SHOPPING';
         }
 
         let activeSyncCode = resolveInitialSyncCode();
