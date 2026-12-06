@@ -438,11 +438,17 @@
         // --- Theme Management (In-Memory + System Preference) ---
         const themeToggleBtn = document.getElementById('theme-toggle');
         const htmlEl = document.documentElement;
-        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        const savedTheme = localStorage.getItem('taskflow.theme');
+        if (savedTheme === 'dark') {
+            htmlEl.classList.add('dark');
+        } else if (savedTheme === 'light') {
+            htmlEl.classList.remove('dark');
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
             htmlEl.classList.add('dark');
         }
         themeToggleBtn.addEventListener('click', () => {
             htmlEl.classList.toggle('dark');
+            localStorage.setItem('taskflow.theme', htmlEl.classList.contains('dark') ? 'dark' : 'light');
         });
 
         // --- Sync Code / Shared Room Management ---
@@ -461,6 +467,10 @@
             if (urlCode && urlCode.trim().length >= 2) {
                 return urlCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
             }
+            const savedCode = localStorage.getItem('taskflow.activeSyncCode');
+            if (savedCode && savedCode.trim().length >= 2) {
+                return savedCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+            }
             return generateSyncCode();
         }
 
@@ -473,15 +483,16 @@
                 const url = new URL(window.location.href);
                 url.searchParams.set('list', code);
                 window.history.replaceState({}, '', url.toString());
+                localStorage.setItem('taskflow.activeSyncCode', code);
             } catch (e) {
                 // Ignore history errors in sandboxed iframes
             }
         }
         updateUrlSyncParam(activeSyncCode);
 
-        // --- App State & In-Memory Cache ---
+        // --- App State & JSON-Compatible Local Persistence ---
         let tasks = [];
-        let taskCacheByCode = {}; // Keeps state if user switches rooms or goes temporarily offline
+        let taskCacheByCode = {};
         let currentFilter = 'all'; // 'all' | 'active' | 'completed'
         let priorityFilter = 'all';
         let searchQuery = '';
@@ -489,547 +500,303 @@
         let unsubscribeTasks = null;
         let isCloudConnected = false;
 
-        // --- Firebase Setup ---
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        function loadCachedTaskData() {
+            try {
+                const saved = JSON.parse(localStorage.getItem('taskflow.taskCache') || '{}');
+                if (saved && typeof saved === 'object') taskCacheByCode = saved;
+            } catch (error) {
+                console.warn('Could not read saved task data:', error);
+                taskCacheByCode = {};
+            }
+            tasks = Array.isArray(taskCacheByCode[activeSyncCode])
+                ? [...taskCacheByCode[activeSyncCode]]
+                : [];
+        }
+
+        function saveCachedTaskData() {
+            taskCacheByCode[activeSyncCode] = [...tasks];
+            localStorage.setItem('taskflow.taskCache', JSON.stringify(taskCacheByCode));
+        }
+
+        loadCachedTaskData();
+
+        // --- Supabase Setup (works directly on GitHub Pages) ---
+        const SUPABASE_URL = 'https://egipvabkpxinaozrxnej.supabase.co';
+        const SUPABASE_ANON_KEY = 'sb_publishable_nwslV9GANOwUkN4dfLVfUw_GAwdsMYb';
         let db = null;
         let auth = null;
 
-        async function initApp() {
-            try {
-                if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-                    const firebaseConfig = JSON.parse(__firebase_config);
-                    const app = initializeApp(firebaseConfig);
-                    db = getFirestore(app);
-                    auth = getAuth(app);
-
-                    // RULE 3: Auth Before Queries
-                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                        await signInWithCustomToken(auth, __initial_auth_token);
-                    } else {
-                        await signInAnonymously(auth);
-                    }
-
-                    onAuthStateChanged(auth, (user) => {
-                        currentUser = user;
-                        updateAuthUI(user);
-                        if (user) {
-                            isCloudConnected = true;
-                            subscribeToSharedList(activeSyncCode);
-                        } else {
-                            isCloudConnected = false;
-                            if (unsubscribeTasks) unsubscribeTasks();
-                            tasks = taskCacheByCode[activeSyncCode] || [];
-                            renderTasks();
-                        }
-                    });
-                } else {
-                    enableOfflineMemoryFallback();
+        async function supabaseRequest(path, options = {}) {
+            const separator = path.includes('?') ? '&' : '?';
+            const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}${separator}apikey=${encodeURIComponent(SUPABASE_ANON_KEY)}`, {
+                ...options,
+                headers: {
+                    apikey: SUPABASE_ANON_KEY,
+                    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    ...(options.headers || {})
                 }
-            } catch (error) {
-                console.error("Firebase init error:", error);
-                enableOfflineMemoryFallback();
+            });
+
+            const text = await response.text();
+            let data = null;
+            try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+            if (!response.ok) {
+                throw new Error(data?.message || data?.error_description || 'Supabase request failed');
             }
+            return data;
         }
 
-        function enableOfflineMemoryFallback() {
-            isCloudConnected = false;
-            updateSyncStatus('offline');
-            document.getElementById('user-display-name').textContent = 'Offline Mode';
-            document.getElementById('modal-user-email').textContent = 'Offline Session (Saved in active session memory)';
-            tasks = taskCacheByCode[activeSyncCode] || [];
-            renderTasks();
-        }
-
-        function updateSyncStatus(state) {
-            const badge = document.getElementById('sync-status-badge');
-            if (state === 'synced') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Synced • Live`;
-            } else if (state === 'saving') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping"></span> Saving...`;
-            } else {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Offline — Saved locally`;
-            }
-        }
-
-        function updateAuthUI(user) {
-            const nameEl = document.getElementById('user-display-name');
-            const modalEmail = document.getElementById('modal-user-email');
-            const modalId = document.getElementById('modal-user-id');
-            const formsContainer = document.getElementById('auth-forms-container');
-            const signedOutActions = document.getElementById('signed-in-actions');
-
-            if (!user) {
-                nameEl.textContent = 'Sign In';
-                modalEmail.textContent = 'Not signed in';
-                modalId.textContent = `List Code: ${activeSyncCode}`;
-                formsContainer.classList.remove('hidden');
-                signedOutActions.classList.add('hidden');
-                return;
-            }
-
-            modalId.textContent = `Sync Code: ${activeSyncCode} • UID: ${user.uid}`;
-
-            if (user.isAnonymous) {
-                nameEl.textContent = `List: ${activeSyncCode}`;
-                modalEmail.textContent = 'Connected via Sync Code (Sign in below to also link account)';
-                formsContainer.classList.remove('hidden');
-                signedOutActions.classList.add('hidden');
-            } else {
-                const label = user.displayName || user.email || 'Synced User';
-                nameEl.textContent = label.split('@')[0];
-                modalEmail.textContent = user.email || user.displayName;
-                formsContainer.classList.add('hidden');
-                signedOutActions.classList.remove('hidden');
-            }
-        }
-
-        // --- Firestore Real-Time Listener (RULE 1 & RULE 2 Compliant) ---
-        // Uses public shared list path keyed by activeSyncCode so desktop & phone sync instantly
-        function getTasksCollectionRef(syncCode) {
-            const safeListId = `list_${syncCode.toLowerCase()}`;
-            return collection(db, 'artifacts', appId, 'public', 'data', safeListId);
-        }
-
-        function getTaskDocRef(syncCode, taskId) {
-            const safeListId = `list_${syncCode.toLowerCase()}`;
-            return doc(db, 'artifacts', appId, 'public', 'data', safeListId, taskId);
-        }
-
-        function subscribeToSharedList(syncCode) {
-            if (!db || !currentUser) return;
-            if (unsubscribeTasks) unsubscribeTasks();
-
-            updateSyncStatus('saving');
-            const tasksColRef = getTasksCollectionRef(syncCode);
-
-            // RULE 2: Simple collection query without orderBy/where; sort in memory
-            unsubscribeTasks = onSnapshot(
-                tasksColRef,
-                (snapshot) => {
-                    const serverTasks = snapshot.docs.map(docSnap => ({
-                        id: docSnap.id,
-                        ...docSnap.data()
-                    }));
-                    // Sort newest first in memory
-                    serverTasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-                    tasks = serverTasks;
-                    taskCacheByCode[syncCode] = [...serverTasks];
-                    updateSyncStatus('synced');
-                    renderTasks();
-                },
-                (error) => {
-                    console.error("Firestore snapshot error:", error);
-                    updateSyncStatus('offline');
-                    showToast("Sync interrupted — showing cached tasks", "error");
-                }
-            );
-        }
-
-        // --- CRUD Operations with Immediate Optimistic State + Database Persistence ---
-        async function addTask(title, priority, category, dueDate) {
-            const newTaskData = {
-                title: title.trim(),
-                priority: priority || 'medium',
-                category: category.trim(),
-                dueDate: dueDate || '',
-                completed: false,
-                createdAt: Date.now()
+        function mapSupabaseTask(row) {
+            return {
+                id: row.id,
+                title: row.title,
+                priority: row.priority || 'medium',
+                category: row.category || '',
+                dueDate: row.due_date || '',
+                completed: Boolean(row.completed),
+                createdAt: row.created_at,
+                updatedAt: row.updated_at
             };
-
-            if (!isCloudConnected || !currentUser || !db) {
-                const localTask = { id: 'local-' + Date.now(), ...newTaskData };
-                tasks.unshift(localTask);
-                taskCacheByCode[activeSyncCode] = [...tasks];
-                updateSyncStatus('offline');
-                renderTasks();
-                showToast('Task saved locally', 'success');
-                return;
-            }
-
-            try {
-                updateSyncStatus('saving');
-                const tasksColRef = getTasksCollectionRef(activeSyncCode);
-                await addDoc(tasksColRef, newTaskData);
-                updateSyncStatus('synced');
-            } catch (err) {
-                console.error("Error adding task:", err);
-                updateSyncStatus('offline');
-                showToast("Failed to sync new task", "error");
-            }
         }
 
-        async function toggleTaskComplete(taskId, currentState) {
-            const nextState = !currentState;
-
-            // Optimistic immediate UI & cache update so checkbox feels instantaneous
-            const target = tasks.find(t => t.id === taskId);
-            if (target) {
-                target.completed = nextState;
-                target.updatedAt = Date.now();
-                taskCacheByCode[activeSyncCode] = [...tasks];
-                renderTasks();
-            }
-
-            if (!isCloudConnected || !currentUser || !db) {
-                updateSyncStatus('offline');
-                return;
-            }
-
+        async function loadTasksFromBackend() {
+            updateSyncStatus('saving');
             try {
-                updateSyncStatus('saving');
-                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
-                await updateDoc(taskDocRef, { 
-                    completed: nextState,
-                    updatedAt: Date.now()
-                });
-                updateSyncStatus('synced');
-            } catch (err) {
-                console.error("Error toggling task:", err);
-                // Revert optimistic update on failure
-                if (target) {
-                    target.completed = currentState;
-                    renderTasks();
-                }
-                updateSyncStatus('offline');
-                showToast("Could not sync checkbox state", "error");
-            }
-        }
-
-        async function updateTaskDetails(taskId, updates) {
-            const payload = { ...updates, updatedAt: Date.now() };
-            const idx = tasks.findIndex(t => t.id === taskId);
-            if (idx !== -1) {
-                tasks[idx] = { ...tasks[idx], ...payload };
-                taskCacheByCode[activeSyncCode] = [...tasks];
-                renderTasks();
-            }
-
-            if (!isCloudConnected || !currentUser || !db) {
-                updateSyncStatus('offline');
-                showToast("Task updated locally", "success");
-                return;
-            }
-
-            try {
-                updateSyncStatus('saving');
-                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
-                await updateDoc(taskDocRef, payload);
-                updateSyncStatus('synced');
-                showToast("Task saved to cloud", "success");
-            } catch (err) {
-                console.error("Error updating task:", err);
-                updateSyncStatus('offline');
-                showToast("Could not save changes to cloud", "error");
-            }
-        }
-
-        async function deleteTask(taskId) {
-            const backup = [...tasks];
-            tasks = tasks.filter(t => t.id !== taskId);
-            taskCacheByCode[activeSyncCode] = [...tasks];
-            renderTasks();
-
-            if (!isCloudConnected || !currentUser || !db) {
-                updateSyncStatus('offline');
-                showToast("Task deleted", "info");
-                return;
-            }
-
-            try {
-                updateSyncStatus('saving');
-                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
-                await deleteDoc(taskDocRef);
-                updateSyncStatus('synced');
-                showToast("Task deleted", "info");
-            } catch (err) {
-                console.error("Error deleting task:", err);
-                tasks = backup;
-                renderTasks();
-                updateSyncStatus('offline');
-                showToast("Could not delete task", "error");
-            }
-        }
-
-        async function clearCompletedTasks() {
-            const completedTasks = tasks.filter(t => t.completed);
-            if (completedTasks.length === 0) return;
-
-            const backup = [...tasks];
-            tasks = tasks.filter(t => !t.completed);
-            taskCacheByCode[activeSyncCode] = [...tasks];
-            renderTasks();
-
-            if (!isCloudConnected || !currentUser || !db) {
-                updateSyncStatus('offline');
-                showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
-                return;
-            }
-
-            try {
-                updateSyncStatus('saving');
-                await Promise.all(
-                    completedTasks.map(t => deleteDoc(getTaskDocRef(activeSyncCode, t.id)))
+                const rows = await supabaseRequest(
+                    `tasks?select=*&sync_code=eq.${encodeURIComponent(activeSyncCode)}&order=created_at.desc`
                 );
+                tasks = Array.isArray(rows) ? rows.map(mapSupabaseTask) : [];
+                taskCacheByCode[activeSyncCode] = [...tasks];
+                isCloudConnected = true;
                 updateSyncStatus('synced');
-                showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
-            } catch (err) {
-                console.error("Error clearing completed:", err);
-                tasks = backup;
                 renderTasks();
+            } catch (error) {
+                console.error('Supabase load error:', error);
+                isCloudConnected = false;
                 updateSyncStatus('offline');
-                showToast("Failed to clear some tasks", "error");
+                showToast(error.message || 'Could not connect to Supabase.', 'error');
+                renderTasks();
             }
         }
 
-        // --- Sync Code Switching & Link Sharing ---
-        function switchSyncRoom(newRawCode) {
-            const cleaned = (newRawCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-            if (cleaned.length < 2) {
-                showToast('Please enter a Sync Code (at least 2 characters).', 'error');
-                syncCodeInput.value = activeSyncCode;
-                return;
-            }
-            if (cleaned === activeSyncCode) {
-                showToast(`Already connected to list ${cleaned}`, 'info');
-                return;
-            }
-            activeSyncCode = cleaned;
-            syncCodeInput.value = activeSyncCode;
-            updateUrlSyncParam(activeSyncCode);
-            updateAuthUI(currentUser);
-
-            if (isCloudConnected && currentUser) {
-                tasks = taskCacheByCode[activeSyncCode] || [];
-                renderTasks();
-                subscribeToSharedList(activeSyncCode);
-                showToast(`Connected to list "${activeSyncCode}"`, 'success');
-            } else {
-                tasks = taskCacheByCode[activeSyncCode] || [];
-                renderTasks();
-                showToast(`Switched to local list "${activeSyncCode}"`, 'info');
-            }
+        async function initApp() {
+            updateAuthUI(null);
+            await loadTasksFromBackend();
         }
 
-        document.getElementById('apply-sync-code-btn').addEventListener('click', () => {
-            switchSyncRoom(syncCodeInput.value);
-        });
-
-        syncCodeInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                switchSyncRoom(syncCodeInput.value);
-            }
-        });
-
-        document.getElementById('copy-sync-link-btn').addEventListener('click', () => {
-            const url = new URL(window.location.href);
-            url.searchParams.set('list', activeSyncCode);
-            copyTextSafe(url.toString());
-        });
-
-        // --- Rendering ---
-        function escapeHTML(str) {
+        function escapeHTML(value) {
             const div = document.createElement('div');
-            div.textContent = str;
+            div.textContent = value == null ? '' : String(value);
             return div.innerHTML;
         }
 
         function formatDueDate(dateStr) {
             if (!dateStr) return null;
-            const today = new Date().toISOString().split('T')[0];
-            const isOverdue = dateStr < today;
-            const dateObj = new Date(dateStr + 'T00:00:00');
-            const formatted = dateObj.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-            return { formatted, isOverdue, isToday: dateStr === today };
+            const today = new Date().toISOString().slice(0, 10);
+            const date = new Date(`${dateStr}T00:00:00`);
+            return {
+                text: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+                overdue: dateStr < today,
+                today: dateStr === today
+            };
         }
 
         function renderTasks() {
+            saveCachedTaskData();
             const container = document.getElementById('tasks-container');
-            const loading = document.getElementById('loading-state');
-            if (loading) loading.remove();
+            document.getElementById('loading-state')?.remove();
 
-            // Update Progress Summary
             const total = tasks.length;
-            const completedCount = tasks.filter(t => t.completed).length;
-            const pct = total === 0 ? 0 : Math.round((completedCount / total) * 100);
+            const completed = tasks.filter(task => task.completed).length;
+            const percentage = total ? Math.round(completed / total * 100) : 0;
+            document.getElementById('progress-subtitle').textContent = `${completed} of ${total} tasks completed`;
+            document.getElementById('progress-percentage').textContent = `${percentage}%`;
+            document.getElementById('progress-bar').style.width = `${percentage}%`;
 
-            document.getElementById('progress-subtitle').textContent = `${completedCount} of ${total} task${total === 1 ? '' : 's'} completed`;
-            document.getElementById('progress-percentage').textContent = `${pct}%`;
-            document.getElementById('progress-bar').style.width = `${pct}%`;
+            document.getElementById('clear-completed-btn').classList.toggle('hidden', completed === 0);
 
-            // Show/Hide Clear Completed Button
-            const clearBtn = document.getElementById('clear-completed-btn');
-            if (completedCount > 0) {
-                clearBtn.classList.remove('hidden');
-            } else {
-                clearBtn.classList.add('hidden');
-            }
-
-            // Filter tasks in memory
+            const search = searchQuery.toLowerCase();
             const filtered = tasks.filter(task => {
                 if (currentFilter === 'active' && task.completed) return false;
                 if (currentFilter === 'completed' && !task.completed) return false;
                 if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
-                if (searchQuery) {
-                    const q = searchQuery.toLowerCase();
-                    const matchTitle = (task.title || '').toLowerCase().includes(q);
-                    const matchCat = (task.category || '').toLowerCase().includes(q);
-                    if (!matchTitle && !matchCat) return false;
-                }
+                if (search && !(task.title || '').toLowerCase().includes(search) && !(task.category || '').toLowerCase().includes(search)) return false;
                 return true;
             });
 
-            if (filtered.length === 0) {
-                container.innerHTML = `
-                    <div class="text-center py-14 px-4 bg-white dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">
-                        <div class="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-400">
-                            <i data-lucide="clipboard-list" class="w-6 h-6"></i>
-                        </div>
-                        <h3 class="text-base font-semibold text-slate-700 dark:text-slate-200">No tasks found</h3>
-                        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                            ${tasks.length === 0 ? 'Add your first task above to get started!' : 'Try adjusting your search or filters.'}
-                        </p>
-                    </div>
-                `;
-                lucide.createIcons();
+            if (!filtered.length) {
+                container.innerHTML = `<div class="text-center py-14 px-4 bg-white dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800"><h3 class="font-semibold">No tasks found</h3><p class="text-sm text-slate-500 mt-1">Add a task or adjust your filters.</p></div>`;
                 return;
             }
 
-            const priorityBadges = {
-                high: 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300 border-rose-200 dark:border-rose-800/60',
-                medium: 'bg-amber-100 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300 border-amber-200 dark:border-amber-800/60',
-                low: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+            const priorityClasses = {
+                high: 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300',
+                medium: 'bg-amber-100 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300',
+                low: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
             };
 
             container.innerHTML = filtered.map(task => {
-                const dueInfo = formatDueDate(task.dueDate);
-                const pStyle = priorityBadges[task.priority] || priorityBadges.medium;
-
-                return `
-                    <div class="task-item task-enter group bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/90 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700/70 shadow-sm transition-all flex items-start sm:items-center gap-3.5 ${task.completed ? 'opacity-70' : ''}" data-id="${task.id}">
-                        <!-- Large Touch-Friendly Checkbox -->
-                        <div class="pt-0.5 sm:pt-0">
-                            <input 
-                                type="checkbox" 
-                                aria-label="Mark task complete"
-                                class="task-checkbox custom-checkbox border-2 border-slate-300 dark:border-slate-600" 
-                                ${task.completed ? 'checked' : ''}
-                            >
-                        </div>
-
-                        <!-- Task Content -->
-                        <div class="flex-1 min-w-0">
-                            <p class="text-base font-medium break-words ${task.completed ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-slate-100'}">
-                                ${escapeHTML(task.title)}
-                            </p>
-                            
-                            <!-- Tags & Metadata -->
-                            <div class="flex flex-wrap items-center gap-2 mt-2">
-                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium border capitalize ${pStyle}">
-                                    ${escapeHTML(task.priority || 'medium')}
-                                </span>
-
-                                ${task.category ? `
-                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
-                                        <i data-lucide="tag" class="w-3 h-3"></i>
-                                        ${escapeHTML(task.category)}
-                                    </span>
-                                ` : ''}
-
-                                ${dueInfo ? `
-                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-medium ${dueInfo.isOverdue && !task.completed ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
-                                        <i data-lucide="calendar" class="w-3 h-3"></i>
-                                        ${dueInfo.isToday ? 'Today' : dueInfo.formatted}
-                                    </span>
-                                ` : ''}
-                            </div>
-                        </div>
-
-                        <!-- Action Buttons (Accessible on both Mobile & Desktop) -->
-                        <div class="flex items-center gap-1 shrink-0">
-                            <button class="edit-btn p-2.5 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors" aria-label="Edit task">
-                                <i data-lucide="pencil" class="w-4 h-4"></i>
-                            </button>
-                            <button class="delete-btn p-2.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors" aria-label="Delete task">
-                                <i data-lucide="trash-2" class="w-4 h-4"></i>
-                            </button>
+                const due = formatDueDate(task.dueDate);
+                return `<div class="task-item group bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/90 dark:border-slate-800 shadow-sm flex items-start gap-3.5 ${task.completed ? 'opacity-70' : ''}" data-id="${escapeHTML(task.id)}">
+                    <input type="checkbox" class="task-checkbox custom-checkbox border-2 border-slate-300 dark:border-slate-600 mt-1" ${task.completed ? 'checked' : ''} aria-label="Mark task complete">
+                    <div class="flex-1 min-w-0">
+                        <p class="text-base font-medium break-words ${task.completed ? 'line-through text-slate-400' : ''}">${escapeHTML(task.title)}</p>
+                        <div class="flex flex-wrap gap-2 mt-2">
+                            <span class="px-2 py-0.5 rounded-md text-xs capitalize ${priorityClasses[task.priority] || priorityClasses.medium}">${escapeHTML(task.priority)}</span>
+                            ${task.category ? `<span class="px-2 py-0.5 rounded-md text-xs bg-indigo-50 text-indigo-700">${escapeHTML(task.category)}</span>` : ''}
+                            ${due ? `<span class="px-2 py-0.5 rounded-md text-xs ${due.overdue && !task.completed ? 'bg-rose-50 text-rose-600' : 'bg-slate-100 text-slate-600'}">${due.today ? 'Today' : due.text}</span>` : ''}
                         </div>
                     </div>
-                `;
+                    <div class="flex shrink-0 gap-1">
+                        <button class="edit-btn p-2.5 rounded-xl text-slate-400 hover:text-indigo-600" aria-label="Edit task"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+                        <button class="delete-btn p-2.5 rounded-xl text-slate-400 hover:text-rose-600" aria-label="Delete task"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                    </div>
+                </div>`;
             }).join('');
 
             lucide.createIcons();
         }
 
-        // --- Event Listeners ---
-
-        // 1. Add Task Form
-        document.getElementById('add-task-form').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const titleInput = document.getElementById('task-title-input');
-            const priorityInput = document.getElementById('task-priority-input');
-            const categoryInput = document.getElementById('task-category-input');
-            const dateInput = document.getElementById('task-date-input');
-
-            if (!titleInput.value.trim()) return;
-
-            await addTask(
-                titleInput.value,
-                priorityInput.value,
-                categoryInput.value,
-                dateInput.value
-            );
-
-            titleInput.value = '';
-            categoryInput.value = '';
-            dateInput.value = '';
-            priorityInput.value = 'medium';
-        });
-
-        // 2. Task Item Interactions (Event Delegation)
-        document.getElementById('tasks-container').addEventListener('click', (e) => {
-            const taskEl = e.target.closest('.task-item');
-            if (!taskEl) return;
-            const taskId = taskEl.dataset.id;
-            const task = tasks.find(t => t.id === taskId);
-            if (!task) return;
-
-            if (e.target.closest('.task-checkbox')) {
-                toggleTaskComplete(taskId, task.completed);
-            } else if (e.target.closest('.delete-btn')) {
-                deleteTask(taskId);
-            } else if (e.target.closest('.edit-btn')) {
-                openEditModal(task);
-            }
-        });
-
-        // 3. Filters & Search
-        document.querySelectorAll('.status-tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                document.querySelectorAll('.status-tab').forEach(t => {
-                    t.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-                    t.classList.add('text-slate-600', 'dark:text-slate-400');
+        async function addTask(title, priority, category, dueDate) {
+            try {
+                updateSyncStatus('saving');
+                const task = {
+                    id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                    sync_code: activeSyncCode,
+                    title: title.trim(),
+                    priority: priority || 'medium',
+                    category: category.trim(),
+                    due_date: dueDate || '',
+                    completed: false,
+                    created_at: Date.now()
+                };
+                await supabaseRequest('tasks', {
+                    method: 'POST',
+                    headers: { Prefer: 'return=representation' },
+                    body: JSON.stringify(task)
                 });
-                tab.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-                tab.classList.remove('text-slate-600', 'dark:text-slate-400');
-                currentFilter = tab.dataset.filter;
-                renderTasks();
+                await loadTasksFromBackend();
+                showToast('Task saved to Supabase', 'success');
+            } catch (error) {
+                updateSyncStatus('offline');
+                showToast(error.message || 'Could not add task', 'error');
+            }
+        }
+
+        async function toggleTaskComplete(taskId, currentState) {
+            try {
+                updateSyncStatus('saving');
+                await supabaseRequest(`tasks?id=eq.${encodeURIComponent(taskId)}&sync_code=eq.${encodeURIComponent(activeSyncCode)}`, {
+                    method: 'PATCH',
+                    headers: { Prefer: 'return=minimal' },
+                    body: JSON.stringify({ completed: !currentState, updated_at: Date.now() })
+                });
+                await loadTasksFromBackend();
+            } catch (error) {
+                updateSyncStatus('offline');
+                showToast(error.message || 'Could not update checkbox', 'error');
+            }
+        }
+
+        async function updateTaskDetails(taskId, updates) {
+            try {
+                updateSyncStatus('saving');
+                await supabaseRequest(`tasks?id=eq.${encodeURIComponent(taskId)}&sync_code=eq.${encodeURIComponent(activeSyncCode)}`, {
+                    method: 'PATCH',
+                    headers: { Prefer: 'return=minimal' },
+                    body: JSON.stringify({
+                        title: updates.title,
+                        priority: updates.priority,
+                        category: updates.category,
+                        due_date: updates.dueDate,
+                        updated_at: Date.now()
+                    })
+                });
+                await loadTasksFromBackend();
+                showToast('Task updated', 'success');
+            } catch (error) {
+                updateSyncStatus('offline');
+                showToast(error.message || 'Could not update task', 'error');
+            }
+        }
+
+        async function deleteTask(taskId) {
+            try {
+                updateSyncStatus('saving');
+                await supabaseRequest(`tasks?id=eq.${encodeURIComponent(taskId)}&sync_code=eq.${encodeURIComponent(activeSyncCode)}`, {
+                    method: 'DELETE',
+                    headers: { Prefer: 'return=minimal' }
+                });
+                await loadTasksFromBackend();
+                showToast('Task deleted', 'info');
+            } catch (error) {
+                updateSyncStatus('offline');
+                showToast(error.message || 'Could not delete task', 'error');
+            }
+        }
+
+        async function clearCompletedTasks() {
+            try {
+                updateSyncStatus('saving');
+                await supabaseRequest(`tasks?sync_code=eq.${encodeURIComponent(activeSyncCode)}&completed=eq.true`, {
+                    method: 'DELETE',
+                    headers: { Prefer: 'return=minimal' }
+                });
+                await loadTasksFromBackend();
+                showToast('Completed tasks cleared', 'info');
+            } catch (error) {
+                updateSyncStatus('offline');
+                showToast(error.message || 'Could not clear tasks', 'error');
+            }
+        }
+
+        document.getElementById('add-task-form').addEventListener('submit', async event => {
+            event.preventEvent?.();
+            event.preventDefault();
+            const title = document.getElementById('task-title-input');
+            const priority = document.getElementById('task-priority-input');
+            const category = document.getElementById('task-category-input');
+            const date = document.getElementById('task-date-input');
+            if (!title.value.trim()) return;
+            await addTask(title.value, priority.value, category.value, date.value);
+            title.value = '';
+            category.value = '';
+            date.value = '';
+            priority.value = 'medium';
+        });
+
+        document.getElementById('tasks-container').addEventListener('click', event => {
+            const item = event.target.closest('.task-item');
+            if (!item) return;
+            const taskId = item.dataset.id;
+            const task = tasks.find(entry => entry.id === taskId);
+            if (!task) return;
+            if (event.target.closest('.task-checkbox')) toggleTaskComplete(taskId, task.completed);
+            else if (event.target.closest('.delete-btn')) deleteTask(taskId);
+            else if (event.target.closest('.edit-btn')) openEditModal(task);
+        });
+
+        document.querySelectorAll('.status-tab').forEach(tab => tab.addEventListener('click', () => {
+            document.querySelectorAll('.status-tab').forEach(button => {
+                button.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
             });
-        });
+            tab.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+            currentFilter = tab.dataset.filter;
+            renderTasks();
+        }));
 
-        document.getElementById('filter-priority').addEventListener('change', (e) => {
-            priorityFilter = e.target.value;
+        document.getElementById('filter-priority').addEventListener('change', event => {
+            priorityFilter = event.target.value;
             renderTasks();
         });
-
-        document.getElementById('search-input').addEventListener('input', (e) => {
-            searchQuery = e.target.value;
+        document.getElementById('search-input').addEventListener('input', event => {
+            searchQuery = event.target.value;
             renderTasks();
         });
-
         document.getElementById('clear-completed-btn').addEventListener('click', clearCompletedTasks);
 
-        // 4. Edit Modal Logic
         const editModal = document.getElementById('edit-modal');
         function openEditModal(task) {
             document.getElementById('edit-task-id').value = task.id;
@@ -1046,15 +813,10 @@
         }
         document.getElementById('close-edit-modal').addEventListener('click', closeEditModal);
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
-
-        document.getElementById('edit-task-form').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const id = document.getElementById('edit-task-id').value;
-            const title = document.getElementById('edit-task-title').value.trim();
-            if (!title) return;
-
-            await updateTaskDetails(id, {
-                title,
+        document.getElementById('edit-task-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            await updateTaskDetails(document.getElementById('edit-task-id').value, {
+                title: document.getElementById('edit-task-title').value.trim(),
                 priority: document.getElementById('edit-task-priority').value,
                 category: document.getElementById('edit-task-category').value.trim(),
                 dueDate: document.getElementById('edit-task-date').value
@@ -1062,83 +824,57 @@
             closeEditModal();
         });
 
-        // 5. Auth Modal Logic
-        const authModal = document.getElementById('auth-modal');
+        function switchSyncRoom(rawCode) {
+            const code = String(rawCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+            if (code.length < 2) return;
+            activeSyncCode = code;
+            syncCodeInput.value = code;
+            updateUrlSyncParam(code);
+            loadTasksFromBackend();
+        }
+        document.getElementById('apply-sync-code-btn').addEventListener('click', () => switchSyncRoom(syncCodeInput.value));
+        syncCodeInput.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                switchSyncRoom(syncCodeInput.value);
+            }
+        });
+
+        document.getElementById('copy-sync-link-btn').addEventListener('click', () => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('list', activeSyncCode);
+            copyTextSafe(url.toString());
+        });
+
+        function updateSyncStatus(state) {
+            const badge = document.getElementById('sync-status-badge');
+            if (state === 'synced') badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Synced • Supabase`;
+            else if (state === 'saving') badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span> Saving...`;
+            else badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span> Supabase offline`;
+        }
+
+        function updateAuthUI() {
+            document.getElementById('user-display-name').textContent = `List: ${activeSyncCode}`;
+            document.getElementById('modal-user-email').textContent = 'Supabase Shared List';
+            document.getElementById('modal-user-id').textContent = `Sync Code: ${activeSyncCode}`;
+        }
+
         document.getElementById('open-auth-btn').addEventListener('click', () => {
-            authModal.classList.remove('hidden');
-            authModal.classList.add('flex');
+            const modal = document.getElementById('auth-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
         });
         document.getElementById('close-auth-modal').addEventListener('click', () => {
-            authModal.classList.add('hidden');
-            authModal.classList.remove('flex');
+            const modal = document.getElementById('auth-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
         });
 
-        // Google Sign-In
-        document.getElementById('google-signin-btn').addEventListener('click', async () => {
-            if (!auth) {
-                showToast("Cloud authentication not configured in preview", "info");
-                return;
-            }
-            try {
-                const provider = new GoogleAuthProvider();
-                await signInWithPopup(auth, provider);
-                showToast("Signed in with Google!", "success");
-                authModal.classList.add('hidden');
-                authModal.classList.remove('flex');
-            } catch (err) {
-                console.error("Google sign-in error:", err);
-                showToast(err.message || "Google sign-in failed", "error");
-            }
-        });
+        setInterval(() => {
+            if (!document.hidden) loadTasksFromBackend();
+        }, 5000);
 
-        // Email Sign-In / Sign-Up
-        let authAction = 'signin';
-        document.querySelectorAll('#email-auth-form button[type="submit"]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                authAction = btn.dataset.action;
-            });
-        });
-
-        document.getElementById('email-auth-form').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            if (!auth) {
-                showToast("Cloud authentication not configured in preview", "info");
-                return;
-            }
-            const email = document.getElementById('auth-email').value.trim();
-            const password = document.getElementById('auth-password').value;
-
-            try {
-                if (authAction === 'signup') {
-                    await createUserWithEmailAndPassword(auth, email, password);
-                    showToast("Account created & synced!", "success");
-                } else {
-                    await signInWithEmailAndPassword(auth, email, password);
-                    showToast("Welcome back! Tasks synced.", "success");
-                }
-                authModal.classList.add('hidden');
-                authModal.classList.remove('flex');
-            } catch (err) {
-                console.error("Auth error:", err);
-                showToast(err.message || "Authentication failed", "error");
-            }
-        });
-
-        // Sign Out (returns to anonymous session)
-        document.getElementById('sign-out-btn').addEventListener('click', async () => {
-            if (!auth) return;
-            try {
-                await signOut(auth);
-                await signInAnonymously(auth);
-                showToast("Signed out", "info");
-                authModal.classList.add('hidden');
-                authModal.classList.remove('flex');
-            } catch (err) {
-                console.error("Sign out error:", err);
-            }
-        });
-
-        // Start App
+        lucide.createIcons();
         initApp();
     </script>
 </body>
