@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TaskFlow — Online Cloud To-Do List</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                    colors: {
+                        primary: {
+                            50: '#eef2ff',
+                            100: '#e0e7ff',
+                            500: '#6366f1',
+                            600: '#4f46e5',
+                            700: '#4338ca',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Custom smooth transitions and scrollbars */
+        body {
+            font-family: 'Inter', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .task-enter {
+            animation: slideDown 0.25s ease-out forwards;
+        }
+        @keyframes slideDown {
+            from { opacity: 0; transform: translateY(-8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        /* Custom Checkbox */
+        .custom-checkbox {
+            appearance: none;
+            -webkit-appearance: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+        }
+        .custom-checkbox:checked {
+            background-color: #4f46e5;
+            border-color: #4f46e5;
+        }
+        .custom-checkbox:checked::after {
+            content: '✓';
+            color: white;
+            font-size: 14px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200 min-h-screen flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+        <div class="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+            <!-- Brand -->
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-600/20">
+                    <i data-lucide="check-square" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-lg tracking-tight leading-none">TaskFlow</h1>
+                    <span id="sync-status-badge" class="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                        <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span> Connecting...
+                    </span>
+                </div>
+            </div>
+
+            <!-- Right Actions: Theme & Account -->
+            <div class="flex items-center gap-2">
+                <!-- Theme Toggle -->
+                <button id="theme-toggle" aria-label="Toggle Dark Mode" class="p-2.5 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+                    <i data-lucide="moon" class="w-5 h-5 hidden dark:block"></i>
+                    <i data-lucide="sun" class="w-5 h-5 block dark:hidden"></i>
+                </button>
+
+                <!-- Auth Profile Button -->
+                <button id="open-auth-btn" class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm font-medium transition-colors">
+                    <i data-lucide="user" class="w-4 h-4 text-indigo-600 dark:text-indigo-400"></i>
+                    <span id="user-display-name" class="max-w-[110px] truncate">Account</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+
+        <!-- Progress Summary Card -->
+        <section class="bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+                <div>
+                    <h2 class="text-base sm:text-lg font-semibold text-slate-900 dark:text-white">Your Progress</h2>
+                    <p id="progress-subtitle" class="text-sm text-slate-500 dark:text-slate-400">0 of 0 tasks completed</p>
+                </div>
+                <div class="flex items-center gap-3">
+                    <span id="progress-percentage" class="text-2xl font-bold text-indigo-600 dark:text-indigo-400">0%</span>
+                </div>
+            </div>
+            <!-- Progress Bar -->
+            <div class="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <div id="progress-bar" class="h-full bg-gradient-to-r from-indigo-500 to-purple-500 rounded-full transition-all duration-500 ease-out" style="width: 0%"></div>
+            </div>
+        </section>
+
+        <!-- Add New Task Form -->
+        <section class="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-sm">
+            <form id="add-task-form" class="space-y-3">
+                <div class="flex flex-col sm:flex-row gap-3">
+                    <input 
+                        type="text" 
+                        id="task-title-input" 
+                        placeholder="What needs to be done?" 
+                        required
+                        class="flex-1 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-base transition-all"
+                    >
+                    <button 
+                        type="submit" 
+                        class="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-semibold shadow-sm shadow-indigo-600/20 flex items-center justify-center gap-2 transition-all whitespace-nowrap"
+                    >
+                        <i data-lucide="plus" class="w-5 h-5"></i>
+                        <span>Add Task</span>
+                    </button>
+                </div>
+
+                <!-- Optional Metadata Row -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                    <!-- Priority Select -->
+                    <div class="relative">
+                        <select id="task-priority-input" aria-label="Task Priority" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <option value="low">🟢 Low Priority</option>
+                            <option value="medium" selected>🟡 Medium Priority</option>
+                            <option value="high">🔴 High Priority</option>
+                        </select>
+                    </div>
+
+                    <!-- Category Tag Input -->
+                    <div class="relative">
+                        <input 
+                            type="text" 
+                            id="task-category-input" 
+                            placeholder="Category (e.g. Work, Home)" 
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                    </div>
+
+                    <!-- Due Date Input -->
+                    <div class="relative">
+                        <input 
+                            type="date" 
+                            id="task-date-input" 
+                            aria-label="Due Date"
+                            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                    </div>
+                </div>
+            </form>
+        </section>
+
+        <!-- Search & Filters Bar -->
+        <section class="space-y-3">
+            <div class="flex flex-col sm:flex-row gap-3">
+                <!-- Search Input -->
+                <div class="relative flex-1">
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                    <input 
+                        type="text" 
+                        id="search-input" 
+                        placeholder="Search tasks or categories..." 
+                        class="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                </div>
+
+                <!-- Priority Filter -->
+                <select id="filter-priority" aria-label="Filter by Priority" class="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <option value="all">All Priorities</option>
+                    <option value="high">High Priority</option>
+                    <option value="medium">Medium Priority</option>
+                    <option value="low">Low Priority</option>
+                </select>
+            </div>
+
+            <!-- Status Tabs & Clear Completed -->
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl" role="tablist">
+                    <button data-filter="all" class="status-tab px-4 py-1.5 rounded-lg text-sm font-medium bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm transition-all">All</button>
+                    <button data-filter="active" class="status-tab px-4 py-1.5 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all">Active</button>
+                    <button data-filter="completed" class="status-tab px-4 py-1.5 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all">Completed</button>
+                </div>
+
+                <button id="clear-completed-btn" class="hidden text-sm font-medium text-rose-600 dark:text-rose-400 hover:underline px-2 py-1.5 rounded-lg">
+                    Clear completed
+                </button>
+            </div>
+        </section>
+
+        <!-- Tasks List Container -->
+        <section id="tasks-container" class="space-y-2.5 pb-12">
+            <!-- Loading skeleton -->
+            <div id="loading-state" class="text-center py-12 text-slate-400">
+                <div class="w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
+                <p class="text-sm">Loading your tasks...</p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Edit Task Modal -->
+    <div id="edit-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+        <div class="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xl space-y-4">
+            <div class="flex items-center justify-between">
+                <h3 class="text-lg font-bold">Edit Task</h3>
+                <button id="close-edit-modal" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <form id="edit-task-form" class="space-y-4">
+                <input type="hidden" id="edit-task-id">
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Task Title</label>
+                    <input type="text" id="edit-task-title" required class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Priority</label>
+                        <select id="edit-task-priority" class="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm">
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Due Date</label>
+                        <input type="date" id="edit-task-date" class="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">Category</label>
+                    <input type="text" id="edit-task-category" placeholder="e.g. Work, Personal" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm">
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" id="cancel-edit-btn" class="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
+                    <button type="submit" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Account & Sync Modal -->
+    <div id="auth-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+        <div class="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-xl space-y-5">
+            <div class="flex items-center justify-between">
+                <h3 class="text-lg font-bold">Cloud Sync & Account</h3>
+                <button id="close-auth-modal" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <!-- Current Account Info -->
+            <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold uppercase text-slate-400">Current Session</span>
+                    <span id="modal-session-badge" class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-medium">Active</span>
+                </div>
+                <p id="modal-user-email" class="text-sm font-medium truncate">Guest / Device Session</p>
+                <p id="modal-user-id" class="text-[11px] font-mono text-slate-400 break-all"></p>
+            </div>
+
+            <!-- Email / Password Form (For upgrading from Guest or signing in across phone & web) -->
+            <div id="auth-forms-container" class="space-y-4">
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                    Sign in or create a free account to sync your tasks live between your desktop browser and mobile phone.
+                </p>
+
+                <button id="google-signin-btn" type="button" class="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium text-sm flex items-center justify-center gap-2.5 transition-colors">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24">
+                        <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+                        <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+                    </svg>
+                    Continue with Google
+                </button>
+
+                <div class="relative flex py-1 items-center">
+                    <div class="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                    <span class="flex-shrink mx-3 text-xs text-slate-400">or with email</span>
+                    <div class="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                </div>
+
+                <form id="email-auth-form" class="space-y-3">
+                    <input type="email" id="auth-email" placeholder="Email address" required class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <input type="password" id="auth-password" placeholder="Password (min 6 chars)" required minlength="6" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <div class="grid grid-cols-2 gap-2.5 pt-1">
+                        <button type="submit" data-action="signin" class="py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors">Sign In</button>
+                        <button type="submit" data-action="signup" class="py-2.5 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-sm font-semibold transition-colors">Create Account</button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Sign Out / Switch to Guest -->
+            <div id="signed-in-actions" class="hidden pt-2">
+                <button id="sign-out-btn" class="w-full py-2.5 px-4 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-sm font-semibold transition-colors">
+                    Sign Out
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom Toast Notification Banner (No alert() used) -->
+    <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none"></div>
+
+    <!-- Firebase & Application Logic -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            signInWithCustomToken, 
+            onAuthStateChanged,
+            GoogleAuthProvider,
+            signInWithPopup,
+            createUserWithEmailAndPassword,
+            signInWithEmailAndPassword,
+            signOut
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            collection, 
+            doc, 
+            addDoc, 
+            updateDoc, 
+            deleteDoc, 
+            onSnapshot 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Initialize Lucide Icons
+        lucide.createIcons();
+
+        // --- Toast Notification Helper ---
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            const colors = {
+                info: 'bg-slate-900 dark:bg-slate-800 text-white border-slate-700',
+                success: 'bg-emerald-600 text-white border-emerald-500',
+                error: 'bg-rose-600 text-white border-rose-500'
+            };
+            toast.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-sm font-medium flex items-center justify-between gap-2 transition-all transform translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+            toast.innerHTML = `<span>${message}</span>`;
+            container.appendChild(toast);
+
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+
+        // --- Theme Management (In-Memory + System Preference) ---
+        const themeToggleBtn = document.getElementById('theme-toggle');
+        const htmlEl = document.documentElement;
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            htmlEl.classList.add('dark');
+        }
+        themeToggleBtn.addEventListener('click', () => {
+            htmlEl.classList.toggle('dark');
+        });
+
+        // --- App State ---
+        let tasks = [];
+        let currentFilter = 'all'; // 'all' | 'active' | 'completed'
+        let priorityFilter = 'all';
+        let searchQuery = '';
+        let currentUser = null;
+        let unsubscribeTasks = null;
+        let isDemoMode = false;
+
+        // --- Firebase Setup ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        let db = null;
+        let auth = null;
+
+        async function initApp() {
+            try {
+                if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+                    const firebaseConfig = JSON.parse(__firebase_config);
+                    const app = initializeApp(firebaseConfig);
+                    db = getFirestore(app);
+                    auth = getAuth(app);
+
+                    // RULE 3: Auth Before Queries
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+
+                    onAuthStateChanged(auth, (user) => {
+                        currentUser = user;
+                        updateAuthUI(user);
+                        if (user) {
+                            subscribeToUserTasks(user.uid);
+                        } else {
+                            if (unsubscribeTasks) unsubscribeTasks();
+                            tasks = [];
+                            renderTasks();
+                        }
+                    });
+                } else {
+                    enableFallbackDemoMode();
+                }
+            } catch (error) {
+                console.error("Firebase init error:", error);
+                enableFallbackDemoMode();
+            }
+        }
+
+        function enableFallbackDemoMode() {
+            isDemoMode = true;
+            updateSyncStatus('demo');
+            document.getElementById('user-display-name').textContent = 'Demo Mode';
+            document.getElementById('modal-user-email').textContent = 'Local Session (Configure Firebase for multi-device sync)';
+            tasks = [
+                { id: 'demo-1', title: 'Review project roadmap on desktop', priority: 'high', category: 'Work', dueDate: new Date().toISOString().split('T')[0], completed: false, createdAt: Date.now() - 20000 },
+                { id: 'demo-2', title: 'Check grocery list on phone', priority: 'medium', category: 'Personal', dueDate: '', completed: false, createdAt: Date.now() - 10000 },
+                { id: 'demo-3', title: 'Set up TaskFlow cloud sync', priority: 'low', category: 'Setup', dueDate: '', completed: true, createdAt: Date.now() }
+            ];
+            renderTasks();
+        }
+
+        function updateSyncStatus(state) {
+            const badge = document.getElementById('sync-status-badge');
+            if (state === 'synced') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Cloud Synced`;
+            } else if (state === 'syncing') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping"></span> Syncing...`;
+            } else {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Instant Demo Mode`;
+            }
+        }
+
+        function updateAuthUI(user) {
+            const nameEl = document.getElementById('user-display-name');
+            const modalEmail = document.getElementById('modal-user-email');
+            const modalId = document.getElementById('modal-user-id');
+            const formsContainer = document.getElementById('auth-forms-container');
+            const signedOutActions = document.getElementById('signed-in-actions');
+
+            if (!user) {
+                nameEl.textContent = 'Sign In';
+                modalEmail.textContent = 'Not signed in';
+                modalId.textContent = '';
+                formsContainer.classList.remove('hidden');
+                signedOutActions.classList.add('hidden');
+                return;
+            }
+
+            modalId.textContent = `User ID: ${user.uid}`;
+
+            if (user.isAnonymous) {
+                nameEl.textContent = 'Guest Sync';
+                modalEmail.textContent = 'Guest Cloud Session (Sign in below to link phone & web)';
+                formsContainer.classList.remove('hidden');
+                signedOutActions.classList.add('hidden');
+            } else {
+                const label = user.displayName || user.email || 'Synced User';
+                nameEl.textContent = label.split('@')[0];
+                modalEmail.textContent = user.email || user.displayName;
+                formsContainer.classList.add('hidden');
+                signedOutActions.classList.remove('hidden');
+            }
+        }
+
+        // --- Firestore Real-Time Listener (RULE 1 & RULE 2 Compliant) ---
+        function subscribeToUserTasks(userId) {
+            if (!db || !userId) return;
+            if (unsubscribeTasks) unsubscribeTasks();
+
+            updateSyncStatus('syncing');
+            // RULE 1: Strict Path
+            const tasksColRef = collection(db, 'artifacts', appId, 'users', userId, 'todos');
+
+            // RULE 2: Simple collection query without orderBy/where; sort in memory
+            unsubscribeTasks = onSnapshot(
+                tasksColRef,
+                (snapshot) => {
+                    tasks = snapshot.docs.map(docSnap => ({
+                        id: docSnap.id,
+                        ...docSnap.data()
+                    }));
+                    // Sort newest first in memory
+                    tasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    updateSyncStatus('synced');
+                    renderTasks();
+                },
+                (error) => {
+                    console.error("Firestore snapshot error:", error);
+                    showToast("Sync connection interrupted", "error");
+                }
+            );
+        }
+
+        // --- CRUD Operations ---
+        async function addTask(title, priority, category, dueDate) {
+            const newTaskData = {
+                title: title.trim(),
+                priority: priority || 'medium',
+                category: category.trim(),
+                dueDate: dueDate || '',
+                completed: false,
+                createdAt: Date.now()
+            };
+
+            if (isDemoMode) {
+                tasks.unshift({ id: 'demo-' + Date.now(), ...newTaskData });
+                renderTasks();
+                showToast('Task added', 'success');
+                return;
+            }
+
+            if (!currentUser) return;
+            try {
+                updateSyncStatus('syncing');
+                const tasksColRef = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'todos');
+                await addDoc(tasksColRef, newTaskData);
+            } catch (err) {
+                console.error("Error adding task:", err);
+                showToast("Failed to save task", "error");
+            }
+        }
+
+        async function toggleTaskComplete(taskId, currentState) {
+            if (isDemoMode) {
+                const task = tasks.find(t => t.id === taskId);
+                if (task) task.completed = !currentState;
+                renderTasks();
+                return;
+            }
+
+            if (!currentUser) return;
+            try {
+                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
+                await updateDoc(taskDocRef, { completed: !currentState });
+            } catch (err) {
+                console.error("Error toggling task:", err);
+                showToast("Could not update task", "error");
+            }
+        }
+
+        async function updateTaskDetails(taskId, updates) {
+            if (isDemoMode) {
+                const idx = tasks.findIndex(t => t.id === taskId);
+                if (idx !== -1) tasks[idx] = { ...tasks[idx], ...updates };
+                renderTasks();
+                showToast("Task updated", "success");
+                return;
+            }
+
+            if (!currentUser) return;
+            try {
+                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
+                await updateDoc(taskDocRef, updates);
+                showToast("Task updated", "success");
+            } catch (err) {
+                console.error("Error updating task:", err);
+                showToast("Could not save changes", "error");
+            }
+        }
+
+        async function deleteTask(taskId) {
+            if (isDemoMode) {
+                tasks = tasks.filter(t => t.id !== taskId);
+                renderTasks();
+                showToast("Task deleted", "info");
+                return;
+            }
+
+            if (!currentUser) return;
+            try {
+                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
+                await deleteDoc(taskDocRef);
+                showToast("Task deleted", "info");
+            } catch (err) {
+                console.error("Error deleting task:", err);
+                showToast("Could not delete task", "error");
+            }
+        }
+
+        async function clearCompletedTasks() {
+            const completedTasks = tasks.filter(t => t.completed);
+            if (completedTasks.length === 0) return;
+
+            if (isDemoMode) {
+                tasks = tasks.filter(t => !t.completed);
+                renderTasks();
+                showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
+                return;
+            }
+
+            if (!currentUser) return;
+            try {
+                await Promise.all(
+                    completedTasks.map(t => deleteDoc(doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', t.id)))
+                );
+                showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
+            } catch (err) {
+                console.error("Error clearing completed:", err);
+                showToast("Failed to clear some tasks", "error");
+            }
+        }
+
+        // --- Rendering ---
+        function escapeHTML(str) {
+            const div = document.createElement('div');
+            div.textContent = str;
+            return div.innerHTML;
+        }
+
+        function formatDueDate(dateStr) {
+            if (!dateStr) return null;
+            const today = new Date().toISOString().split('T')[0];
+            const isOverdue = dateStr < today;
+            const dateObj = new Date(dateStr + 'T00:00:00');
+            const formatted = dateObj.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+            return { formatted, isOverdue, isToday: dateStr === today };
+        }
+
+        function renderTasks() {
+            const container = document.getElementById('tasks-container');
+            const loading = document.getElementById('loading-state');
+            if (loading) loading.remove();
+
+            // Update Progress Summary
+            const total = tasks.length;
+            const completedCount = tasks.filter(t => t.completed).length;
+            const pct = total === 0 ? 0 : Math.round((completedCount / total) * 100);
+
+            document.getElementById('progress-subtitle').textContent = `${completedCount} of ${total} task${total === 1 ? '' : 's'} completed`;
+            document.getElementById('progress-percentage').textContent = `${pct}%`;
+            document.getElementById('progress-bar').style.width = `${pct}%`;
+
+            // Show/Hide Clear Completed Button
+            const clearBtn = document.getElementById('clear-completed-btn');
+            if (completedCount > 0) {
+                clearBtn.classList.remove('hidden');
+            } else {
+                clearBtn.classList.add('hidden');
+            }
+
+            // Filter tasks in memory
+            const filtered = tasks.filter(task => {
+                if (currentFilter === 'active' && task.completed) return false;
+                if (currentFilter === 'completed' && !task.completed) return false;
+                if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
+                if (searchQuery) {
+                    const q = searchQuery.toLowerCase();
+                    const matchTitle = (task.title || '').toLowerCase().includes(q);
+                    const matchCat = (task.category || '').toLowerCase().includes(q);
+                    if (!matchTitle && !matchCat) return false;
+                }
+                return true;
+            });
+
+            if (filtered.length === 0) {
+                container.innerHTML = `
+                    <div class="text-center py-14 px-4 bg-white dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">
+                        <div class="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-400">
+                            <i data-lucide="clipboard-list" class="w-6 h-6"></i>
+                        </div>
+                        <h3 class="text-base font-semibold text-slate-700 dark:text-slate-200">No tasks found</h3>
+                        <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                            ${tasks.length === 0 ? 'Add your first task above to get started!' : 'Try adjusting your search or filters.'}
+                        </p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            const priorityBadges = {
+                high: 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300 border-rose-200 dark:border-rose-800/60',
+                medium: 'bg-amber-100 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300 border-amber-200 dark:border-amber-800/60',
+                low: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+            };
+
+            container.innerHTML = filtered.map(task => {
+                const dueInfo = formatDueDate(task.dueDate);
+                const pStyle = priorityBadges[task.priority] || priorityBadges.medium;
+
+                return `
+                    <div class="task-item task-enter group bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/90 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700/70 shadow-sm transition-all flex items-start sm:items-center gap-3.5 ${task.completed ? 'opacity-70' : ''}" data-id="${task.id}">
+                        <!-- Large Touch-Friendly Checkbox -->
+                        <div class="pt-0.5 sm:pt-0">
+                            <input 
+                                type="checkbox" 
+                                aria-label="Mark task complete"
+                                class="task-checkbox custom-checkbox border-2 border-slate-300 dark:border-slate-600" 
+                                ${task.completed ? 'checked' : ''}
+                            >
+                        </div>
+
+                        <!-- Task Content -->
+                        <div class="flex-1 min-w-0">
+                            <p class="text-base font-medium break-words ${task.completed ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-slate-100'}">
+                                ${escapeHTML(task.title)}
+                            </p>
+                            
+                            <!-- Tags & Metadata -->
+                            <div class="flex flex-wrap items-center gap-2 mt-2">
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium border capitalize ${pStyle}">
+                                    ${escapeHTML(task.priority || 'medium')}
+                                </span>
+
+                                ${task.category ? `
+                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                                        <i data-lucide="tag" class="w-3 h-3"></i>
+                                        ${escapeHTML(task.category)}
+                                    </span>
+                                ` : ''}
+
+                                ${dueInfo ? `
+                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-medium ${dueInfo.isOverdue && !task.completed ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
+                                        <i data-lucide="calendar" class="w-3 h-3"></i>
+                                        ${dueInfo.isToday ? 'Today' : dueInfo.formatted}
+                                    </span>
+                                ` : ''}
+                            </div>
+                        </div>
+
+                        <!-- Action Buttons (Accessible on both Mobile & Desktop) -->
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button class="edit-btn p-2.5 rounded-xl text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors" aria-label="Edit task">
+                                <i data-lucide="pencil" class="w-4 h-4"></i>
+                            </button>
+                            <button class="delete-btn p-2.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors" aria-label="Delete task">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+        }
+
+        // --- Event Listeners ---
+
+        // 1. Add Task Form
+        document.getElementById('add-task-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const titleInput = document.getElementById('task-title-input');
+            const priorityInput = document.getElementById('task-priority-input');
+            const categoryInput = document.getElementById('task-category-input');
+            const dateInput = document.getElementById('task-date-input');
+
+            if (!titleInput.value.trim()) return;
+
+            await addTask(
+                titleInput.value,
+                priorityInput.value,
+                categoryInput.value,
+                dateInput.value
+            );
+
+            titleInput.value = '';
+            categoryInput.value = '';
+            dateInput.value = '';
+            priorityInput.value = 'medium';
+        });
+
+        // 2. Task Item Interactions (Event Delegation)
+        document.getElementById('tasks-container').addEventListener('click', (e) => {
+            const taskEl = e.target.closest('.task-item');
+            if (!taskEl) return;
+            const taskId = taskEl.dataset.id;
+            const task = tasks.find(t => t.id === taskId);
+            if (!task) return;
+
+            if (e.target.closest('.task-checkbox')) {
+                toggleTaskComplete(taskId, task.completed);
+            } else if (e.target.closest('.delete-btn')) {
+                deleteTask(taskId);
+            } else if (e.target.closest('.edit-btn')) {
+                openEditModal(task);
+            }
+        });
+
+        // 3. Filters & Search
+        document.querySelectorAll('.status-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                document.querySelectorAll('.status-tab').forEach(t => {
+                    t.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+                    t.classList.add('text-slate-600', 'dark:text-slate-400');
+                });
+                tab.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+                tab.classList.remove('text-slate-600', 'dark:text-slate-400');
+                currentFilter = tab.dataset.filter;
+                renderTasks();
+            });
+        });
+
+        document.getElementById('filter-priority').addEventListener('change', (e) => {
+            priorityFilter = e.target.value;
+            renderTasks();
+        });
+
+        document.getElementById('search-input').addEventListener('input', (e) => {
+            searchQuery = e.target.value;
+            renderTasks();
+        });
+
+        document.getElementById('clear-completed-btn').addEventListener('click', clearCompletedTasks);
+
+        // 4. Edit Modal Logic
+        const editModal = document.getElementById('edit-modal');
+        function openEditModal(task) {
+            document.getElementById('edit-task-id').value = task.id;
+            document.getElementById('edit-task-title').value = task.title;
+            document.getElementById('edit-task-priority').value = task.priority || 'medium';
+            document.getElementById('edit-task-category').value = task.category || '';
+            document.getElementById('edit-task-date').value = task.dueDate || '';
+            editModal.classList.remove('hidden');
+            editModal.classList.add('flex');
+        }
+        function closeEditModal() {
+            editModal.classList.add('hidden');
+            editModal.classList.remove('flex');
+        }
+        document.getElementById('close-edit-modal').addEventListener('click', closeEditModal);
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+
+        document.getElementById('edit-task-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const id = document.getElementById('edit-task-id').value;
+            const title = document.getElementById('edit-task-title').value.trim();
+            if (!title) return;
+
+            await updateTaskDetails(id, {
+                title,
+                priority: document.getElementById('edit-task-priority').value,
+                category: document.getElementById('edit-task-category').value.trim(),
+                dueDate: document.getElementById('edit-task-date').value
+            });
+            closeEditModal();
+        });
+
+        // 5. Auth Modal Logic
+        const authModal = document.getElementById('auth-modal');
+        document.getElementById('open-auth-btn').addEventListener('click', () => {
+            authModal.classList.remove('hidden');
+            authModal.classList.add('flex');
+        });
+        document.getElementById('close-auth-modal').addEventListener('click', () => {
+            authModal.classList.add('hidden');
+            authModal.classList.remove('flex');
+        });
+
+        // Google Sign-In
+        document.getElementById('google-signin-btn').addEventListener('click', async () => {
+            if (!auth) {
+                showToast("Cloud authentication not configured in preview", "info");
+                return;
+            }
+            try {
+                const provider = new GoogleAuthProvider();
+                await signInWithPopup(auth, provider);
+                showToast("Signed in with Google!", "success");
+                authModal.classList.add('hidden');
+                authModal.classList.remove('flex');
+            } catch (err) {
+                console.error("Google sign-in error:", err);
+                showToast(err.message || "Google sign-in failed", "error");
+            }
+        });
+
+        // Email Sign-In / Sign-Up
+        let authAction = 'signin';
+        document.querySelectorAll('#email-auth-form button[type="submit"]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                authAction = btn.dataset.action;
+            });
+        });
+
+        document.getElementById('email-auth-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!auth) {
+                showToast("Cloud authentication not configured in preview", "info");
+                return;
+            }
+            const email = document.getElementById('auth-email').value.trim();
+            const password = document.getElementById('auth-password').value;
+
+            try {
+                if (authAction === 'signup') {
+                    await createUserWithEmailAndPassword(auth, email, password);
+                    showToast("Account created & synced!", "success");
+                } else {
+                    await signInWithEmailAndPassword(auth, email, password);
+                    showToast("Welcome back! Tasks synced.", "success");
+                }
+                authModal.classList.add('hidden');
+                authModal.classList.remove('flex');
+            } catch (err) {
+                console.error("Auth error:", err);
+                showToast(err.message || "Authentication failed", "error");
+            }
+        });
+
+        // Sign Out (returns to anonymous session)
+        document.getElementById('sign-out-btn').addEventListener('click', async () => {
+            if (!auth) return;
+            try {
+                await signOut(auth);
+                await signInAnonymously(auth);
+                showToast("Signed out", "info");
+                authModal.classList.add('hidden');
+                authModal.classList.remove('flex');
+            } catch (err) {
+                console.error("Sign out error:", err);
+            }
+        });
+
+        // Start App
+        initApp();
+    </script>
+</body>
+</html>
