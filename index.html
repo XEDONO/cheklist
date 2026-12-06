@@ -110,6 +110,40 @@
     <!-- Main Container -->
     <main class="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
 
+        <!-- Cross-Device Sync Code & Quick-Link Bar -->
+        <section class="bg-gradient-to-r from-indigo-600/10 via-purple-600/10 to-indigo-600/10 dark:from-indigo-500/15 dark:via-purple-500/15 dark:to-indigo-500/15 rounded-2xl p-4 sm:p-5 border border-indigo-200/80 dark:border-indigo-800/70 shadow-sm">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="space-y-0.5">
+                    <div class="flex items-center gap-2">
+                        <i data-lucide="smartphone" class="w-4 h-4 text-indigo-600 dark:text-indigo-400"></i>
+                        <h2 class="text-sm font-bold text-slate-900 dark:text-white">Cross-Device List Sync</h2>
+                    </div>
+                    <p class="text-xs text-slate-600 dark:text-slate-400">Open this link or enter the same Sync Code on your phone to sync checkboxes live.</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 shadow-xs">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1.5">Code:</span>
+                        <input 
+                            type="text" 
+                            id="sync-code-input" 
+                            maxlength="24"
+                            aria-label="Cross-device Sync Code"
+                            class="w-24 sm:w-28 bg-transparent font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400 focus:outline-none uppercase"
+                        >
+                        <button type="button" id="apply-sync-code-btn" class="ml-1 px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-xs font-semibold transition-colors">
+                            Join
+                        </button>
+                    </div>
+
+                    <button type="button" id="copy-sync-link-btn" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-all">
+                        <i data-lucide="link" class="w-3.5 h-3.5"></i>
+                        <span>Copy Phone Link</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+
         <!-- Progress Summary Card -->
         <section class="bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
@@ -283,8 +317,8 @@
             <!-- Current Account Info -->
             <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1">
                 <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold uppercase text-slate-400">Current Session</span>
-                    <span id="modal-session-badge" class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-medium">Active</span>
+                    <span class="text-xs font-semibold uppercase text-slate-400">Active List Room</span>
+                    <span id="modal-session-badge" class="text-xs px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-medium">Live Sync</span>
                 </div>
                 <p id="modal-user-email" class="text-sm font-medium truncate">Guest / Device Session</p>
                 <p id="modal-user-id" class="text-[11px] font-mono text-slate-400 break-all"></p>
@@ -384,6 +418,23 @@
             }, 3500);
         }
 
+        // --- Clipboard Helper (iFrame Safe) ---
+        function copyTextSafe(text) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast('Sync link copied! Open it on your phone.', 'success');
+            } catch (err) {
+                showToast('Could not copy link automatically.', 'error');
+            }
+            document.body.removeChild(textarea);
+        }
+
         // --- Theme Management (In-Memory + System Preference) ---
         const themeToggleBtn = document.getElementById('theme-toggle');
         const htmlEl = document.documentElement;
@@ -394,14 +445,49 @@
             htmlEl.classList.toggle('dark');
         });
 
-        // --- App State ---
+        // --- Sync Code / Shared Room Management ---
+        function generateSyncCode() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            let code = '';
+            for (let i = 0; i < 6; i++) {
+                code += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            return code;
+        }
+
+        function resolveInitialSyncCode() {
+            const params = new URLSearchParams(window.location.search);
+            const urlCode = params.get('list');
+            if (urlCode && urlCode.trim().length >= 2) {
+                return urlCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+            }
+            return generateSyncCode();
+        }
+
+        let activeSyncCode = resolveInitialSyncCode();
+        const syncCodeInput = document.getElementById('sync-code-input');
+        syncCodeInput.value = activeSyncCode;
+
+        function updateUrlSyncParam(code) {
+            try {
+                const url = new URL(window.location.href);
+                url.searchParams.set('list', code);
+                window.history.replaceState({}, '', url.toString());
+            } catch (e) {
+                // Ignore history errors in sandboxed iframes
+            }
+        }
+        updateUrlSyncParam(activeSyncCode);
+
+        // --- App State & In-Memory Cache ---
         let tasks = [];
+        let taskCacheByCode = {}; // Keeps state if user switches rooms or goes temporarily offline
         let currentFilter = 'all'; // 'all' | 'active' | 'completed'
         let priorityFilter = 'all';
         let searchQuery = '';
         let currentUser = null;
         let unsubscribeTasks = null;
-        let isDemoMode = false;
+        let isCloudConnected = false;
 
         // --- Firebase Setup ---
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
@@ -427,43 +513,41 @@
                         currentUser = user;
                         updateAuthUI(user);
                         if (user) {
-                            subscribeToUserTasks(user.uid);
+                            isCloudConnected = true;
+                            subscribeToSharedList(activeSyncCode);
                         } else {
+                            isCloudConnected = false;
                             if (unsubscribeTasks) unsubscribeTasks();
-                            tasks = [];
+                            tasks = taskCacheByCode[activeSyncCode] || [];
                             renderTasks();
                         }
                     });
                 } else {
-                    enableFallbackDemoMode();
+                    enableOfflineMemoryFallback();
                 }
             } catch (error) {
                 console.error("Firebase init error:", error);
-                enableFallbackDemoMode();
+                enableOfflineMemoryFallback();
             }
         }
 
-        function enableFallbackDemoMode() {
-            isDemoMode = true;
-            updateSyncStatus('demo');
-            document.getElementById('user-display-name').textContent = 'Demo Mode';
-            document.getElementById('modal-user-email').textContent = 'Local Session (Configure Firebase for multi-device sync)';
-            tasks = [
-                { id: 'demo-1', title: 'Review project roadmap on desktop', priority: 'high', category: 'Work', dueDate: new Date().toISOString().split('T')[0], completed: false, createdAt: Date.now() - 20000 },
-                { id: 'demo-2', title: 'Check grocery list on phone', priority: 'medium', category: 'Personal', dueDate: '', completed: false, createdAt: Date.now() - 10000 },
-                { id: 'demo-3', title: 'Set up TaskFlow cloud sync', priority: 'low', category: 'Setup', dueDate: '', completed: true, createdAt: Date.now() }
-            ];
+        function enableOfflineMemoryFallback() {
+            isCloudConnected = false;
+            updateSyncStatus('offline');
+            document.getElementById('user-display-name').textContent = 'Offline Mode';
+            document.getElementById('modal-user-email').textContent = 'Offline Session (Saved in active session memory)';
+            tasks = taskCacheByCode[activeSyncCode] || [];
             renderTasks();
         }
 
         function updateSyncStatus(state) {
             const badge = document.getElementById('sync-status-badge');
             if (state === 'synced') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Cloud Synced`;
-            } else if (state === 'syncing') {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping"></span> Syncing...`;
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Synced • Live`;
+            } else if (state === 'saving') {
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping"></span> Saving...`;
             } else {
-                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Instant Demo Mode`;
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span> Offline — Saved locally`;
             }
         }
 
@@ -477,17 +561,17 @@
             if (!user) {
                 nameEl.textContent = 'Sign In';
                 modalEmail.textContent = 'Not signed in';
-                modalId.textContent = '';
+                modalId.textContent = `List Code: ${activeSyncCode}`;
                 formsContainer.classList.remove('hidden');
                 signedOutActions.classList.add('hidden');
                 return;
             }
 
-            modalId.textContent = `User ID: ${user.uid}`;
+            modalId.textContent = `Sync Code: ${activeSyncCode} • UID: ${user.uid}`;
 
             if (user.isAnonymous) {
-                nameEl.textContent = 'Guest Sync';
-                modalEmail.textContent = 'Guest Cloud Session (Sign in below to link phone & web)';
+                nameEl.textContent = `List: ${activeSyncCode}`;
+                modalEmail.textContent = 'Connected via Sync Code (Sign in below to also link account)';
                 formsContainer.classList.remove('hidden');
                 signedOutActions.classList.add('hidden');
             } else {
@@ -500,35 +584,48 @@
         }
 
         // --- Firestore Real-Time Listener (RULE 1 & RULE 2 Compliant) ---
-        function subscribeToUserTasks(userId) {
-            if (!db || !userId) return;
+        // Uses public shared list path keyed by activeSyncCode so desktop & phone sync instantly
+        function getTasksCollectionRef(syncCode) {
+            const safeListId = `list_${syncCode.toLowerCase()}`;
+            return collection(db, 'artifacts', appId, 'public', 'data', safeListId);
+        }
+
+        function getTaskDocRef(syncCode, taskId) {
+            const safeListId = `list_${syncCode.toLowerCase()}`;
+            return doc(db, 'artifacts', appId, 'public', 'data', safeListId, taskId);
+        }
+
+        function subscribeToSharedList(syncCode) {
+            if (!db || !currentUser) return;
             if (unsubscribeTasks) unsubscribeTasks();
 
-            updateSyncStatus('syncing');
-            // RULE 1: Strict Path
-            const tasksColRef = collection(db, 'artifacts', appId, 'users', userId, 'todos');
+            updateSyncStatus('saving');
+            const tasksColRef = getTasksCollectionRef(syncCode);
 
             // RULE 2: Simple collection query without orderBy/where; sort in memory
             unsubscribeTasks = onSnapshot(
                 tasksColRef,
                 (snapshot) => {
-                    tasks = snapshot.docs.map(docSnap => ({
+                    const serverTasks = snapshot.docs.map(docSnap => ({
                         id: docSnap.id,
                         ...docSnap.data()
                     }));
                     // Sort newest first in memory
-                    tasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    serverTasks.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    tasks = serverTasks;
+                    taskCacheByCode[syncCode] = [...serverTasks];
                     updateSyncStatus('synced');
                     renderTasks();
                 },
                 (error) => {
                     console.error("Firestore snapshot error:", error);
-                    showToast("Sync connection interrupted", "error");
+                    updateSyncStatus('offline');
+                    showToast("Sync interrupted — showing cached tasks", "error");
                 }
             );
         }
 
-        // --- CRUD Operations ---
+        // --- CRUD Operations with Immediate Optimistic State + Database Persistence ---
         async function addTask(title, priority, category, dueDate) {
             const newTaskData = {
                 title: title.trim(),
@@ -539,77 +636,116 @@
                 createdAt: Date.now()
             };
 
-            if (isDemoMode) {
-                tasks.unshift({ id: 'demo-' + Date.now(), ...newTaskData });
+            if (!isCloudConnected || !currentUser || !db) {
+                const localTask = { id: 'local-' + Date.now(), ...newTaskData };
+                tasks.unshift(localTask);
+                taskCacheByCode[activeSyncCode] = [...tasks];
+                updateSyncStatus('offline');
                 renderTasks();
-                showToast('Task added', 'success');
+                showToast('Task saved locally', 'success');
                 return;
             }
 
-            if (!currentUser) return;
             try {
-                updateSyncStatus('syncing');
-                const tasksColRef = collection(db, 'artifacts', appId, 'users', currentUser.uid, 'todos');
+                updateSyncStatus('saving');
+                const tasksColRef = getTasksCollectionRef(activeSyncCode);
                 await addDoc(tasksColRef, newTaskData);
+                updateSyncStatus('synced');
             } catch (err) {
                 console.error("Error adding task:", err);
-                showToast("Failed to save task", "error");
+                updateSyncStatus('offline');
+                showToast("Failed to sync new task", "error");
             }
         }
 
         async function toggleTaskComplete(taskId, currentState) {
-            if (isDemoMode) {
-                const task = tasks.find(t => t.id === taskId);
-                if (task) task.completed = !currentState;
+            const nextState = !currentState;
+
+            // Optimistic immediate UI & cache update so checkbox feels instantaneous
+            const target = tasks.find(t => t.id === taskId);
+            if (target) {
+                target.completed = nextState;
+                target.updatedAt = Date.now();
+                taskCacheByCode[activeSyncCode] = [...tasks];
                 renderTasks();
+            }
+
+            if (!isCloudConnected || !currentUser || !db) {
+                updateSyncStatus('offline');
                 return;
             }
 
-            if (!currentUser) return;
             try {
-                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
-                await updateDoc(taskDocRef, { completed: !currentState });
+                updateSyncStatus('saving');
+                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
+                await updateDoc(taskDocRef, { 
+                    completed: nextState,
+                    updatedAt: Date.now()
+                });
+                updateSyncStatus('synced');
             } catch (err) {
                 console.error("Error toggling task:", err);
-                showToast("Could not update task", "error");
+                // Revert optimistic update on failure
+                if (target) {
+                    target.completed = currentState;
+                    renderTasks();
+                }
+                updateSyncStatus('offline');
+                showToast("Could not sync checkbox state", "error");
             }
         }
 
         async function updateTaskDetails(taskId, updates) {
-            if (isDemoMode) {
-                const idx = tasks.findIndex(t => t.id === taskId);
-                if (idx !== -1) tasks[idx] = { ...tasks[idx], ...updates };
+            const payload = { ...updates, updatedAt: Date.now() };
+            const idx = tasks.findIndex(t => t.id === taskId);
+            if (idx !== -1) {
+                tasks[idx] = { ...tasks[idx], ...payload };
+                taskCacheByCode[activeSyncCode] = [...tasks];
                 renderTasks();
-                showToast("Task updated", "success");
+            }
+
+            if (!isCloudConnected || !currentUser || !db) {
+                updateSyncStatus('offline');
+                showToast("Task updated locally", "success");
                 return;
             }
 
-            if (!currentUser) return;
             try {
-                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
-                await updateDoc(taskDocRef, updates);
-                showToast("Task updated", "success");
+                updateSyncStatus('saving');
+                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
+                await updateDoc(taskDocRef, payload);
+                updateSyncStatus('synced');
+                showToast("Task saved to cloud", "success");
             } catch (err) {
                 console.error("Error updating task:", err);
-                showToast("Could not save changes", "error");
+                updateSyncStatus('offline');
+                showToast("Could not save changes to cloud", "error");
             }
         }
 
         async function deleteTask(taskId) {
-            if (isDemoMode) {
-                tasks = tasks.filter(t => t.id !== taskId);
-                renderTasks();
+            const backup = [...tasks];
+            tasks = tasks.filter(t => t.id !== taskId);
+            taskCacheByCode[activeSyncCode] = [...tasks];
+            renderTasks();
+
+            if (!isCloudConnected || !currentUser || !db) {
+                updateSyncStatus('offline');
                 showToast("Task deleted", "info");
                 return;
             }
 
-            if (!currentUser) return;
             try {
-                const taskDocRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', taskId);
+                updateSyncStatus('saving');
+                const taskDocRef = getTaskDocRef(activeSyncCode, taskId);
                 await deleteDoc(taskDocRef);
+                updateSyncStatus('synced');
                 showToast("Task deleted", "info");
             } catch (err) {
                 console.error("Error deleting task:", err);
+                tasks = backup;
+                renderTasks();
+                updateSyncStatus('offline');
                 showToast("Could not delete task", "error");
             }
         }
@@ -618,24 +754,78 @@
             const completedTasks = tasks.filter(t => t.completed);
             if (completedTasks.length === 0) return;
 
-            if (isDemoMode) {
-                tasks = tasks.filter(t => !t.completed);
-                renderTasks();
+            const backup = [...tasks];
+            tasks = tasks.filter(t => !t.completed);
+            taskCacheByCode[activeSyncCode] = [...tasks];
+            renderTasks();
+
+            if (!isCloudConnected || !currentUser || !db) {
+                updateSyncStatus('offline');
                 showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
                 return;
             }
 
-            if (!currentUser) return;
             try {
+                updateSyncStatus('saving');
                 await Promise.all(
-                    completedTasks.map(t => deleteDoc(doc(db, 'artifacts', appId, 'users', currentUser.uid, 'todos', t.id)))
+                    completedTasks.map(t => deleteDoc(getTaskDocRef(activeSyncCode, t.id)))
                 );
+                updateSyncStatus('synced');
                 showToast(`Cleared ${completedTasks.length} completed tasks`, "info");
             } catch (err) {
                 console.error("Error clearing completed:", err);
+                tasks = backup;
+                renderTasks();
+                updateSyncStatus('offline');
                 showToast("Failed to clear some tasks", "error");
             }
         }
+
+        // --- Sync Code Switching & Link Sharing ---
+        function switchSyncRoom(newRawCode) {
+            const cleaned = (newRawCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+            if (cleaned.length < 2) {
+                showToast('Please enter a Sync Code (at least 2 characters).', 'error');
+                syncCodeInput.value = activeSyncCode;
+                return;
+            }
+            if (cleaned === activeSyncCode) {
+                showToast(`Already connected to list ${cleaned}`, 'info');
+                return;
+            }
+            activeSyncCode = cleaned;
+            syncCodeInput.value = activeSyncCode;
+            updateUrlSyncParam(activeSyncCode);
+            updateAuthUI(currentUser);
+
+            if (isCloudConnected && currentUser) {
+                tasks = taskCacheByCode[activeSyncCode] || [];
+                renderTasks();
+                subscribeToSharedList(activeSyncCode);
+                showToast(`Connected to list "${activeSyncCode}"`, 'success');
+            } else {
+                tasks = taskCacheByCode[activeSyncCode] || [];
+                renderTasks();
+                showToast(`Switched to local list "${activeSyncCode}"`, 'info');
+            }
+        }
+
+        document.getElementById('apply-sync-code-btn').addEventListener('click', () => {
+            switchSyncRoom(syncCodeInput.value);
+        });
+
+        syncCodeInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                switchSyncRoom(syncCodeInput.value);
+            }
+        });
+
+        document.getElementById('copy-sync-link-btn').addEventListener('click', () => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('list', activeSyncCode);
+            copyTextSafe(url.toString());
+        });
 
         // --- Rendering ---
         function escapeHTML(str) {
